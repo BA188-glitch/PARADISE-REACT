@@ -25,11 +25,20 @@ export async function webhook(event, db) {
   return reply(saved.error ? 503 : 200)
 }
 
+export function resolveMode(env = process.env) {
+  const {STRIPE_SECRET_KEY:key,STRIPE_WEBHOOK_SECRET:secret,PARADISE_SERVICE_ROLE:role,STRIPE_TEST_MODE:testMode} = env
+  if (!key || !secret || !role) return null
+  if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return 'live'
+  if (testMode === 'true' && (key.startsWith('sk_test_') || key.startsWith('rk_test_'))) return 'test'
+  return null
+}
+
 export default async function handler(req) {
   const {STRIPE_SECRET_KEY:key,STRIPE_WEBHOOK_SECRET:secret,PARADISE_SERVICE_ROLE:role} = process.env
-  if (req.method === 'GET') return reply(200,{ready:Boolean(key?.includes('_live_') && secret && role)})
+  const mode = resolveMode(process.env)
+  if (req.method === 'GET') return reply(200,mode ? {ready:true,mode} : {ready:false})
   if (req.method !== 'POST') return reply(405)
-  if (!key || !secret || !role) return reply(503)
+  if (!mode) return reply(503)
   const stripe = new Stripe(key,{maxNetworkRetries:1})
   const db = createClient(project,role,{auth:{persistSession:false,autoRefreshToken:false}})
   try {
@@ -38,10 +47,10 @@ export default async function handler(req) {
       let event
       try { event = stripe.webhooks.constructEvent(await req.text(),signature,secret) }
       catch { return reply(400) }
-      if (!event.livemode || !key.includes('_live_')) return reply(400)
+      if (event.livemode !== (mode === 'live')) return reply(400)
       return await webhook(event,db)
     }
-    if (req.headers.get('origin') !== origin || !key.includes('_live_')) return reply(403)
+    if (req.headers.get('origin') !== origin) return reply(403)
     const token = req.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
     if (!token) return reply(401)
     const {data:{user},error} = await db.auth.getUser(token)

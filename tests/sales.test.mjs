@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {PGlite} from '@electric-sql/pglite'
-import {matches,webhook} from '../netlify/functions/pay.mjs'
+import {matches,resolveMode,webhook} from '../netlify/functions/pay.mjs'
 const sql = path=>readFileSync(new URL('../supabase/'+path,import.meta.url),'utf8')
 test('Preços, autorização, orçamento e aprovação',async()=>{
  const db=new PGlite()
@@ -41,3 +41,11 @@ test('Webhook rejeita valores e sessões divergentes e ignora duplicatas',async(
  const emit=()=>webhook({type:'checkout.session.completed',data:{object:session}},db)
  await emit();await emit();assert.equal(writes,1);assert.equal(order.state,'paid')
 })
+test('Modo Stripe aceita live por padrão e teste apenas com STRIPE_TEST_MODE=true',()=>{
+ const base={STRIPE_WEBHOOK_SECRET:'whsec_123',PARADISE_SERVICE_ROLE:'role_123'}
+ assert.equal(resolveMode({...base,STRIPE_SECRET_KEY:'sk_live_abc'}),'live')
+ assert.equal(resolveMode({...base,STRIPE_SECRET_KEY:'sk_test_abc'}),null)
+ assert.equal(resolveMode({...base,STRIPE_SECRET_KEY:'sk_test_abc',STRIPE_TEST_MODE:'true'}),'test')
+ assert.equal(resolveMode({STRIPE_SECRET_KEY:'sk_live_abc'}),null)
+})
+
