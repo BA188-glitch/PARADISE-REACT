@@ -1,18 +1,18 @@
--- Shared CMS for two stores. No customer records or secrets in public documents.
+-- CMS paradise. No customer records or secrets in public documents.
 begin;
 create table if not exists public.store_admins (
-  site_id text not null check (site_id in ('paradise','speed-diecast')),
+  site_id text not null check (site_id = 'paradise'),
   user_id uuid not null references auth.users(id) on delete cascade,
   primary key(site_id,user_id)
 );
 create table if not exists public.store_documents (
-  site_id text primary key check (site_id in ('paradise','speed-diecast')),
+  site_id text primary key check (site_id = 'paradise'),
   content jsonb not null check(jsonb_typeof(content) = 'object'),
   revision integer not null default 1,
   updated_at timestamptz not null default now()
 );
 create table if not exists public.store_admin_emails (
-  site_id text primary key check(site_id in ('paradise','speed-diecast')),
+  site_id text primary key check(site_id = 'paradise'),
   email text not null check(email=lower(email))
 );
 alter table public.store_admins enable row level security;
@@ -43,7 +43,8 @@ begin
   if not public.is_store_admin(p_site_id) then
     raise exception 'Acesso administrativo não autorizado' using errcode='42501';
   end if;
-  if jsonb_typeof(p_content) is distinct from 'object'
+  if p_content->>'siteId' is distinct from p_site_id
+    or jsonb_typeof(p_content) is distinct from 'object'
     or jsonb_typeof(p_content->'loja') is distinct from 'object'
     or jsonb_typeof(p_content->'produtos') is distinct from 'array'
     or jsonb_typeof(p_content->'secoes') is distinct from 'array'
