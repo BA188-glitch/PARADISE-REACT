@@ -68,15 +68,33 @@ export default async function handler(req) {
       const existing = await stripe.checkout.sessions.retrieve(o.session_id)
       return existing.status === 'open' && existing.url ? reply(200,{url:existing.url}) : reply(409)
     }
-    const session = await stripe.checkout.sessions.create({
-      mode:'payment',locale:'pt-BR',payment_method_types:['pix','card'],
-      payment_method_options:{card:{request_three_d_secure:'automatic'},pix:{expires_after_seconds:1800}},
+    const base = {
+      mode:'payment',locale:'pt-BR',
       client_reference_id:id,metadata:{sale:id},customer_email:o.customer,
       line_items:[{quantity:1,price_data:{currency:'brl',unit_amount:o.amount,product_data:{name:o.title}}}],
       success_url:origin+'/minha-conta?retorno='+id,cancel_url:origin+'/minha-conta'
-    },{idempotencyKey:'paradise-'+id})
+    }
+    let session
+    try {
+      session = await stripe.checkout.sessions.create({
+        ...base,payment_method_types:['pix','card'],
+        payment_method_options:{card:{request_three_d_secure:'automatic'},pix:{expires_after_seconds:1800}}
+      },{idempotencyKey:'paradise-'+id})
+    } catch (err) {
+      if (err?.type !== 'StripeInvalidRequestError' || !/pix/i.test(err?.message || '')) throw err
+      session = await stripe.checkout.sessions.create({
+        ...base,payment_method_types:['card'],
+        payment_method_options:{card:{request_three_d_secure:'automatic'}}
+      },{idempotencyKey:'paradise-card-'+id})
+    }
     const saved = await db.from('sales').update({session_id:session.id}).eq('id',id).eq('state','pending').is('session_id',null).select('id').single()
-    if (saved.error || !session.url) return reply(503)
+    if (saved.error || !session.url) {
+      if (saved.error) console.error('pay db update error:', saved.error.code, saved.error.message)
+      return reply(503)
+    }
     return reply(200,{url:session.url})
-  } catch { return reply(503) }
+  } catch (err) {
+    console.error('pay handler error:', err?.type || err?.name, err?.code || '', err?.message || '')
+    return reply(503)
+  }
 }
