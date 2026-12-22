@@ -1,3 +1,4 @@
+import { loginMessage } from './auth-message'
 import { useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import { supabase } from './supabase'
@@ -32,12 +33,7 @@ try {
 
   navigate('/minha-conta')
 } catch (error) {
-  console.error('Erro no login:', error)
-  setMensagem(
-    error.message === 'Invalid login credentials'
-      ? 'E-mail ou senha incorretos.'
-      : 'Não foi possível entrar. Confira os dados e tente novamente.'
-  )
+  setMensagem(loginMessage(error))
 } finally {
   setCarregando(false)
 }

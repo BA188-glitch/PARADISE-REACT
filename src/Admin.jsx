@@ -1,3 +1,4 @@
+import { loginMessage } from './auth-message'
 import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { useStore } from './StoreContext'
@@ -94,7 +95,7 @@ export default function Admin() {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email: String(values.get('email')).trim(), password: values.get('password') })
       if (error) throw error
-    } catch { setMessage('Não foi possível entrar. Confira e-mail e senha ou recupere seu acesso.') } finally { setBusy(false) }
+    } catch (error) { setMessage(loginMessage(error)) } finally { setBusy(false) }
   }
   async function recover(event) {
     event.preventDefault(); setBusy(true)
