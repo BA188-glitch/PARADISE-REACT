@@ -77,15 +77,15 @@ export default async function handler(req) {
     let session
     try {
       session = await stripe.checkout.sessions.create({
-        ...base,payment_method_types:['pix','card'],
+        ...base,allowed_payment_method_types:['pix','card'],
         payment_method_options:{card:{request_three_d_secure:'automatic'},pix:{expires_after_seconds:1800}}
-      },{idempotencyKey:'paradise-'+id})
+      },{idempotencyKey:'paradise-v2-'+id})
     } catch (err) {
       if (err?.type !== 'StripeInvalidRequestError' || !/pix/i.test(err?.message || '')) throw err
       session = await stripe.checkout.sessions.create({
-        ...base,payment_method_types:['card'],
+        ...base,allowed_payment_method_types:['card'],
         payment_method_options:{card:{request_three_d_secure:'automatic'}}
-      },{idempotencyKey:'paradise-card-'+id})
+      },{idempotencyKey:'paradise-card-v2-'+id})
     }
     const saved = await db.from('sales').update({session_id:session.id}).eq('id',id).eq('state','pending').is('session_id',null).select('id').single()
     if (saved.error || !session.url) {
