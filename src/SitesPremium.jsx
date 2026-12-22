@@ -194,7 +194,7 @@ PARADISE<span>.</span>
                     })
                   }
                 >
-                  TENHO INTERESSE ↗
+                  {modelo.sobConsulta?'VER DISPONIBILIDADE':'COMPRAR'} ↗
                 </button>
               </div>
             </div>

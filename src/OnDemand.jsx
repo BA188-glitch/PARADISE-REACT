@@ -1,3 +1,4 @@
+import { supabase } from './supabase'
 
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -5,22 +6,26 @@ import './OnDemand.css'
 
 export default function OnDemand() {
   const navigate = useNavigate()
-  const [descricao, setDescricao] = useState('')
+  const [descricao, setDescricao] = useState(()=>sessionStorage.getItem('paradise-brief')||'')
+  const [busy,setBusy]=useState(false)
   const [mensagem, setMensagem] = useState('')
 
-  function handleCriarSite(e) {
+  async function handleCriarSite(e) {
     e.preventDefault()
-
-    if (!descricao.trim()) return
-
-    const arquivo = new Blob([`BRIEFING PARADISE\n\n${descricao.trim()}\n`], { type: 'text/plain;charset=utf-8' })
-    const url = URL.createObjectURL(arquivo)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'briefing-paradise.txt'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-    setMensagem('Briefing preparado para download. Nenhuma solicitação foi enviada; guarde o arquivo para compartilhar com a equipe.')
+    if(descricao.trim().length<10) return setMensagem('Descreva sua ideia em pelo menos 10 caracteres.')
+    setBusy(true)
+    try {
+      const {data:{user}}=await supabase.auth.getUser()
+      if(!user){sessionStorage.setItem('paradise-brief',descricao);navigate('/login?orcamento=1');return}
+      const key='quote-'+user.id
+      const old=JSON.parse(sessionStorage.getItem(key)||'null')
+      const rid=old?.details===descricao?old.rid:crypto.randomUUID()
+      sessionStorage.setItem(key,JSON.stringify({rid,details:descricao}))
+      const {error}=await supabase.rpc('open_sale',{rid,sku:null,details:descricao.trim(),expected:null})
+      if(error)throw error
+      sessionStorage.removeItem(key);sessionStorage.removeItem('paradise-brief');navigate('/minha-conta')
+    } catch {setMensagem('Não foi possível registrar seu orçamento. Guarde o texto e tente novamente.')}
+    finally {setBusy(false)}
   }
 
   return (
@@ -57,7 +62,7 @@ export default function OnDemand() {
         </h1>
 
         <p className="ondemand-subtitle">
-          Descreva o site que você imagina e baixe suas ideias em um arquivo.
+          Descreva o site que você imagina e solicite um orçamento sem compromisso.
           Inclua objetivos, páginas e referências para conversar com a equipe.
         </p>
 
@@ -83,9 +88,9 @@ export default function OnDemand() {
 
             <button
               type="submit"
-              disabled={!descricao.trim()}
+              disabled={busy||!descricao.trim()}
             >
-              Baixar briefing <span>↓</span>
+              {busy?'Enviando…':'Solicitar orçamento ↗'}
             </button>
           </div>
         </form>

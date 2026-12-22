@@ -19,6 +19,6 @@ test('message is encoded and invalid business phone cannot generate checkout lin
  assert.equal(url.hostname,'wa.me');assert.equal(url.searchParams.get('text'),'Preço R$ 10 & entrega?')
 })
 test('free-price product requires explicit consultation and stock is a nonnegative integer',()=>{
- const d=defaults();d.produtos[0].sobConsulta=false;assert.throws(()=>validateContent(d),/positivo/)
+ const d=defaults();d.produtos[0].preco=0;d.produtos[0].sobConsulta=false;assert.throws(()=>validateContent(d),/positivo/)
  const stock=defaults();stock.produtos[0].estoque=1.5;assert.throws(()=>validateContent(stock),/Estoque/)
 })

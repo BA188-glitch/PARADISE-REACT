@@ -31,7 +31,8 @@ try {
 
   setMensagem('Login realizado com sucesso!')
 
-  navigate('/minha-conta')
+  const params = new URLSearchParams(location.search)
+  navigate(params.has('produto') ? '/checkout?produto='+encodeURIComponent(params.get('produto')) : params.has('orcamento') ? '/ondemand' : '/minha-conta')
 } catch (error) {
   setMensagem(loginMessage(error))
 } finally {

@@ -1,0 +1,13 @@
+.sales{color:#f4efff;width:100%;max-width:780px;margin:24px auto;overflow-wrap:anywhere}
+.sales article{border:1px solid #ffffff25;background:#140f20;border-radius:15px;padding:22px;margin:16px 0}
+.sales h3,.sales p{margin:12px 0;line-height:1.55;white-space:pre-wrap}
+.sales p,.sales small{color:#c4b9d2;font-size:.92rem}
+.sales strong,.sales a{color:#d3aaff}
+.sales-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.sales button,.sales input,.sales select,.sales textarea{border:1px solid #a26deb66;background:#241638;color:white;padding:13px;border-radius:9px;margin:8px 0;font:inherit}
+.sales button{cursor:pointer;background:#6233a3}
+.sales button:disabled{opacity:.5;cursor:default}
+.sales label,.sales input,.sales textarea,.sales select{display:block;width:100%;box-sizing:border-box}
+.sales textarea{min-height:100px}
+.sales.login-card{max-width:540px}
+.login-card:has(.sales){width:min(100%,780px)}
