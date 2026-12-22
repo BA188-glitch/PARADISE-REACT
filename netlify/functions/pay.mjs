@@ -26,7 +26,10 @@ export async function webhook(event, db) {
 }
 
 export function resolveMode(env = process.env) {
-  const {STRIPE_SECRET_KEY:key,STRIPE_WEBHOOK_SECRET:secret,PARADISE_SERVICE_ROLE:role,STRIPE_TEST_MODE:testMode} = env
+  const key = env.STRIPE_SECRET_KEY?.trim()
+  const secret = env.STRIPE_WEBHOOK_SECRET?.trim()
+  const role = env.PARADISE_SERVICE_ROLE?.trim()
+  const testMode = env.STRIPE_TEST_MODE?.trim().toLowerCase()
   if (!key || !secret || !role) return null
   if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return 'live'
   if (testMode === 'true' && (key.startsWith('sk_test_') || key.startsWith('rk_test_'))) return 'test'
@@ -34,7 +37,9 @@ export function resolveMode(env = process.env) {
 }
 
 export default async function handler(req) {
-  const {STRIPE_SECRET_KEY:key,STRIPE_WEBHOOK_SECRET:secret,PARADISE_SERVICE_ROLE:role} = process.env
+  const key = process.env.STRIPE_SECRET_KEY?.trim()
+  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim()
+  const role = process.env.PARADISE_SERVICE_ROLE?.trim()
   const mode = resolveMode(process.env)
   if (req.method === 'GET') return reply(200,mode ? {ready:true,mode} : {ready:false})
   if (req.method !== 'POST') return reply(405)
