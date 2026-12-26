@@ -18,7 +18,7 @@ O build fica em `dist/`. O arquivo `public/_redirects` mantém o acesso direto �
 
 - Página inicial, serviços e vitrine de modelos.
 - Demonstrações Barber, Beauty e Food, com retorno à vitrine.
-- On-Demand: elaboração e download local de um briefing em texto. Não gera sites por IA nem envia solicitações.
+- On-Demand: construtor de sites com IA (streaming em tempo real, prévia desktop/tablet/mobile isolada, ajustes por prompt, download do HTML), salvamento de projetos na nuvem (Supabase) e envio de briefing vinculado para orçamento.
 - Cadastro, login, recuperação e redefinição de senha via Supabase.
 - Conta e checkout integrados ao código de backend Supabase/Stripe. A operação depende da configuração descrita em `BACKEND.md`.
 - Página de erro para endereços desconhecidos.

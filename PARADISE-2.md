@@ -15,4 +15,11 @@ Em /admin, abra o editor e selecione Pedidos. Para On-Demand, informe o valor, o
 
 Sem os segredos, o pedido pode ser registrado e consultado via WhatsApp. Uma conversa não altera o status. Expiração requer novo pedido. Reembolso, disputa e entrega são acompanhados manualmente. O estoque controla disponibilidade na criação, sem baixa automática. MFA e CAPTCHA não foram ativados nesta etapa.
 
+## IA Construtora de Sites On-Demand
+
+1. Execute `supabase/migrations/202612260001_ai_projects.sql` no Supabase após `202612220001_sales.sql`. Ela cria `public.ai_projects`, `public.ai_usage_logs` e as RPCs `save_ai_project`, `link_ai_project_sale` e `record_ai_generation` (limite de 12 gerações por hora e até 25 projetos salvos por usuário).
+2. A função `netlify/functions/ai-site-builder.mjs` (`/api/ai-site-builder`) usa o **Netlify AI Gateway** automaticamente com os SDKs oficiais `@google/genai` e `@anthropic-ai/sdk` (sem necessidade de configurar chaves no plano credit-based da Netlify após pelo menos um deploy em produção).
+3. Variáveis opcionais na Netlify (escopo Functions): `AI_BUILDER_MODEL` para fixar um modelo específico, ou chaves próprias (`GEMINI_API_KEY` / `ANTHROPIC_API_KEY`) caso queira usar cobrança direta no provedor.
+4. O endpoint exige sessão Supabase autenticada com e-mail confirmado, aplica rate limit distribuído no Postgres + rate limit por IP/domínio na Netlify Function e exibe prévia isolada (`iframe sandbox="allow-scripts"` + CSP restritiva).
+
 Execute node --test tests/*.mjs e npm run build para validação local.

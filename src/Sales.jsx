@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { supabase } from './supabase'
 import { useStore } from './StoreContext'
 import { money, whatsappUrl } from './cms-core'
+import { downloadHtmlFile } from './ai-builder-core'
+import { AiPreviewModal } from './AiProjects'
 import './sales.css'
 
 const labels = {
@@ -230,6 +232,8 @@ export function Sales({ admin = false, userId }) {
   const ready = usePaymentReady()
   const { data } = useStore()
   const [rows, setRows] = useState(null)
+  const [aiBySale, setAiBySale] = useState({})
+  const [previewProject, setPreviewProject] = useState(null)
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [version, refresh] = useState(0)
@@ -244,8 +248,28 @@ export function Sales({ admin = false, userId }) {
       if (!admin) query = query.eq('owner_id', userId)
       const { data: result, error } = await query
       if (!alive) return
-      if (error) setMessage('Não foi possível consultar os pedidos. Tente atualizar.')
-      else setRows(result)
+      if (error) {
+        setMessage('Não foi possível consultar os pedidos. Tente atualizar.')
+        return
+      }
+      setRows(result)
+      const saleIds = (result || []).map(r => r.id)
+      if (saleIds.length > 0) {
+        const { data: aiRows, error: aiErr } = await supabase
+          .from('ai_projects')
+          .select('id,owner_id,customer,title,prompt,style,model,html,history,sale_id,created_at,updated_at')
+          .in('sale_id', saleIds)
+        if (!alive) return
+        if (!aiErr && Array.isArray(aiRows)) {
+          const mapped = {}
+          for (const proj of aiRows) {
+            if (proj.sale_id) mapped[proj.sale_id] = proj
+          }
+          setAiBySale(mapped)
+        }
+      } else {
+        setAiBySale({})
+      }
     }
     load()
     const timer = setInterval(load, 30000)
@@ -315,6 +339,30 @@ export function Sales({ admin = false, userId }) {
               <h3>{o.title}</h3>
               {admin && <p className="sales-customer">{o.customer}</p>}
               {o.brief && <p className="sales-brief">{o.brief}</p>}
+              {aiBySale[o.id] && (
+                <div className="ai-linked-box">
+                  <div>
+                    <span>Site criado na IA</span>
+                    <strong>{aiBySale[o.id].title}</strong>
+                  </div>
+                  <div className="ai-linked-actions">
+                    <button
+                      type="button"
+                      className="ai-tool-btn is-accent"
+                      onClick={() => setPreviewProject(aiBySale[o.id])}
+                    >
+                      Ver prévia do site IA
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-tool-btn"
+                      onClick={() => downloadHtmlFile(aiBySale[o.id].html, aiBySale[o.id].title)}
+                    >
+                      Baixar HTML
+                    </button>
+                  </div>
+                </div>
+              )}
               {o.proposal && (
                 <div className="sales-proposal">
                   <span>Proposta</span>
@@ -400,6 +448,14 @@ export function Sales({ admin = false, userId }) {
           </article>
         ))}
       </div>
+
+      {previewProject && (
+        <AiPreviewModal
+          project={previewProject}
+          showCustomer={admin}
+          onClose={() => setPreviewProject(null)}
+        />
+      )}
     </section>
   )
 }

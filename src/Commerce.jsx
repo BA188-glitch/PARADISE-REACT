@@ -3,6 +3,7 @@ import { supabase } from './supabase'
 import './Login.css'
 import './sales.css'
 import { Checkout, Sales } from './Sales'
+import { AiProjectsList } from './AiProjects'
 
 export default function Commerce({ mode }) {
   return mode === 'checkout' ? <Checkout /> : <AccountCommerce mode={mode} />
@@ -109,7 +110,10 @@ function AccountCommerce({ mode }) {
               </div>
             </section>
           ) : (
-            <Sales userId={user.id} />
+            <>
+              <Sales userId={user.id} />
+              <AiProjectsList userId={user.id} />
+            </>
           )}
         </div>
       </main>
