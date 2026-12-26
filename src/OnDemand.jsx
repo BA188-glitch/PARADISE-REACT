@@ -120,6 +120,7 @@ export default function OnDemand() {
   const [streaming, setStreaming] = useState(false)
   const [streamText, setStreamText] = useState('')
   const [streamMeta, setStreamMeta] = useState(null)
+  const [elapsedSec, setElapsedSec] = useState(0)
   const [quota, setQuota] = useState(null)
   const abortRef = useRef(null)
   const streamCodeRef = useRef(null)
@@ -472,6 +473,7 @@ export default function OnDemand() {
     setStreaming(true)
     setStreamText('')
     setStreamMeta(null)
+    setElapsedSec(0)
     setViewMode('preview')
 
     try {
@@ -521,6 +523,8 @@ export default function OnDemand() {
           if (eventName === 'meta') {
             setStreamMeta(payload)
             if (payload?.quota) setQuota(payload.quota)
+          } else if (eventName === 'ping') {
+            setElapsedSec(Math.max(1, Math.round((payload?.elapsedMs || 0) / 1000)))
           } else if (eventName === 'chunk') {
             const delta = typeof payload?.text === 'string' ? payload.text : ''
             if (delta) setStreamText((prev) => prev + delta)
@@ -615,7 +619,7 @@ export default function OnDemand() {
       if (err?.name === 'AbortError') {
         setMensagem('Geração cancelada.')
       } else {
-        setErro('Falha de conexão com a IA. Verifique sua internet e tente novamente.')
+        setErro('A conexão com a IA foi interrompida antes de finalizar. Tente novamente ou troque o Motor de IA (Gemini / Claude).')
       }
     } finally {
       abortRef.current = null
@@ -1282,7 +1286,12 @@ export default function OnDemand() {
                   </ul>
 
                   <pre ref={streamCodeRef} className="ai-stream-code">
-                    <code>{streamText || 'Iniciando estrutura HTML5…'}</code>
+                    <code>
+                      {streamText ||
+                        (elapsedSec > 0
+                          ? `Conectado à IA · aguardando início do código (${elapsedSec}s)…`
+                          : 'Conectado à IA · preparando estrutura HTML5…')}
+                    </code>
                   </pre>
                 </div>
               ) : viewMode === 'code' ? (

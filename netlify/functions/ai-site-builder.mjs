@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
-import { GoogleGenAI } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 import { createClient } from '@supabase/supabase-js'
 import {
   STYLE_PRESETS,
@@ -202,7 +202,7 @@ export function buildSystemPrompt({ style = 'auto', mode = 'create' } = {}) {
     '7. Todo JavaScript em um único <script> inline no final do <body>: menu mobile acessível, abas/filtros ou FAQ acordeão, validação e confirmação visual local em formulários (event.preventDefault()), smooth scroll e animações leves de entrada.',
     '8. NUNCA deixe elementos invisíveis (opacity: 0) permanentemente: se usar IntersectionObserver para reveal ao rolar, revele imediatamente o conteúdo visível ou adicione fallback seguro.',
     '9. Escreva textos persuasivos, naturais e específicos para o negócio pedido (zero lorem ipsum).',
-    '10. O código deve ser limpo, bem organizado, compacto o bastante para finalizar em uma única resposta e com excelente acabamento em desktop e celular.',
+    '10. O código deve ser limpo, bem organizado, enxuto (~220 a 380 linhas) e objetivo: prefira ícones e ilustrações SVG simples e leves (evite blocos SVG gigantes) para concluir o streaming rapidamente com excelente acabamento em desktop e celular.',
   ].join('\n')
 }
 
@@ -322,9 +322,28 @@ async function defaultConsumeQuota({ token, userId, provider, model }) {
   }
 }
 
+export function buildGeminiConfig({
+  model = '',
+  systemInstruction = '',
+  mode = 'create',
+} = {}) {
+  const config = {
+    systemInstruction,
+    temperature: mode === 'refine' ? 0.45 : 0.7,
+    maxOutputTokens: 10000,
+  }
+  if (/^gemini-(?:[34]\b|[34]\.|flash-latest|flash-lite-latest)/i.test(model)) {
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL }
+  } else if (/^gemini-2\.5/i.test(model)) {
+    config.thinkingConfig = { thinkingBudget: 0 }
+  }
+  return config
+}
+
 async function defaultStreamModel({
   provider,
   model,
+  mode = 'create',
   systemInstruction,
   userMessage,
   signal,
@@ -332,15 +351,29 @@ async function defaultStreamModel({
 }) {
   if (provider === 'gemini') {
     const ai = new GoogleGenAI({})
-    const responseStream = await ai.models.generateContentStream({
-      model,
-      contents: userMessage,
-      config: {
-        systemInstruction,
-        temperature: 0.7,
-        maxOutputTokens: 16384,
-      },
-    })
+    const config = buildGeminiConfig({ model, systemInstruction, mode })
+    let responseStream
+    try {
+      responseStream = await ai.models.generateContentStream({
+        model,
+        contents: userMessage,
+        config,
+      })
+    } catch (err) {
+      const msg = String(err?.message || '')
+      const isThinkingError =
+        config.thinkingConfig &&
+        (err?.status === 400 || /400/.test(msg)) &&
+        /thinking/i.test(msg)
+      if (!isThinkingError) throw err
+      const fallbackConfig = { ...config }
+      delete fallbackConfig.thinkingConfig
+      responseStream = await ai.models.generateContentStream({
+        model,
+        contents: userMessage,
+        config: fallbackConfig,
+      })
+    }
     let full = ''
     for await (const chunk of responseStream) {
       if (signal?.aborted) break
@@ -357,9 +390,9 @@ async function defaultStreamModel({
     const anthropic = new Anthropic()
     const stream = anthropic.messages.stream({
       model,
-      max_tokens: 16384,
+      max_tokens: 10000,
       system: systemInstruction,
-      temperature: 0.7,
+      temperature: mode === 'refine' ? 0.45 : 0.7,
       messages: [{ role: 'user', content: userMessage }],
     })
     let full = ''
@@ -397,6 +430,8 @@ export function createHandler(deps = {}) {
   const consumeQuota = deps.consumeQuota || defaultConsumeQuota
   const streamModel = deps.streamModel || defaultStreamModel
   const fetchCatalog = deps.fetchCatalog || defaultFetchCatalog
+  const pingIntervalMs = deps.pingIntervalMs ?? 4000
+  const firstTokenTimeoutMs = deps.firstTokenTimeoutMs ?? 22000
 
   return async function handler(req) {
     const env = deps.env
@@ -528,6 +563,28 @@ export function createHandler(deps = {}) {
           }
         }
 
+        const startedAt = Date.now()
+        let firstTokenMs = null
+        let timedOut = false
+        const generationAbort = new AbortController()
+        const onClientAbort = () => generationAbort.abort()
+        if (req.signal?.aborted) {
+          generationAbort.abort()
+        } else {
+          req.signal?.addEventListener?.('abort', onClientAbort, { once: true })
+        }
+
+        const pingTimer = setInterval(() => {
+          send('ping', { elapsedMs: Date.now() - startedAt })
+        }, pingIntervalMs)
+
+        const firstTokenTimer = setTimeout(() => {
+          if (firstTokenMs === null) {
+            timedOut = true
+            generationAbort.abort()
+          }
+        }, firstTokenTimeoutMs)
+
         send('meta', {
           provider,
           model,
@@ -544,16 +601,30 @@ export function createHandler(deps = {}) {
           const returned = await streamModel({
             provider,
             model,
+            mode,
             systemInstruction,
             userMessage,
-            signal: req.signal,
+            signal: generationAbort.signal,
             onChunk(delta) {
+              if (!delta) return
+              if (firstTokenMs === null) {
+                firstTokenMs = Date.now() - startedAt
+                clearTimeout(firstTokenTimer)
+              }
               rawOutput += delta
               send('chunk', { text: delta })
             },
           })
           if (typeof returned === 'string' && returned.length > rawOutput.length) {
             rawOutput = returned
+          }
+
+          if (timedOut) {
+            send('error', {
+              message:
+                'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
+            })
+            return
           }
 
           if (req.signal?.aborted) {
@@ -573,6 +644,11 @@ export function createHandler(deps = {}) {
             html,
             businessName || 'Site On-Demand'
           )
+          console.info('ai-site-builder done:', provider, model, {
+            firstTokenMs,
+            totalMs: Date.now() - startedAt,
+            chars: html.length,
+          })
           send('done', {
             html,
             title,
@@ -586,6 +662,16 @@ export function createHandler(deps = {}) {
             },
           })
         } catch (err) {
+          if (timedOut) {
+            send('error', {
+              message:
+                'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
+            })
+            return
+          }
+          if (req.signal?.aborted) {
+            return
+          }
           console.error(
             'ai-site-builder error:',
             provider,
@@ -598,6 +684,9 @@ export function createHandler(deps = {}) {
               'Ocorreu uma falha ao gerar seu site com a IA. Tente novamente em instantes ou troque o motor de IA.',
           })
         } finally {
+          clearInterval(pingTimer)
+          clearTimeout(firstTokenTimer)
+          req.signal?.removeEventListener?.('abort', onClientAbort)
           try {
             controller.close()
           } catch {

@@ -10,7 +10,9 @@ import {
   slugifyFilename,
   withPreviewCsp,
 } from '../src/ai-builder-core.js'
+import { ThinkingLevel } from '@google/genai'
 import {
+  buildGeminiConfig,
   createHandler,
   isAllowedOrigin,
   pickBestModel,
@@ -103,6 +105,79 @@ test('ai-site-builder valida origens, disponibilidade de provedores e escolha de
   assert.equal(pickBestModel('anthropic', catalog, {}), 'claude-sonnet-5-6')
   assert.equal(pickBestModel('gemini', catalog, { AI_BUILDER_MODEL: 'custom-model' }), 'custom-model')
   assert.equal(pickBestModel('gemini', { providers: { gemini: { models: { 'gemini-3-pro-image': {}, 'gemini-4-hydrogen': {} } } } }, {}), 'gemini-4-hydrogen')
+
+  const g3 = buildGeminiConfig({ model: 'gemini-3.8-flash', systemInstruction: 'sys', mode: 'create' })
+  assert.equal(g3.temperature, 0.7)
+  assert.equal(g3.maxOutputTokens, 10000)
+  assert.deepEqual(g3.thinkingConfig, { thinkingLevel: ThinkingLevel.MINIMAL })
+
+  const g25 = buildGeminiConfig({ model: 'gemini-2.5-flash', systemInstruction: 'sys', mode: 'refine' })
+  assert.equal(g25.temperature, 0.45)
+  assert.deepEqual(g25.thinkingConfig, { thinkingBudget: 0 })
+
+  const other = buildGeminiConfig({ model: 'gemini-custom-legacy', systemInstruction: 'sys', mode: 'create' })
+  assert.equal(other.thinkingConfig, undefined)
+})
+
+test('ai-site-builder emite ping keepalive e aciona timeout de primeiro token', async () => {
+  const env = {
+    CONTEXT: 'production',
+    GOOGLE_GEMINI_BASE_URL: 'https://gateway.example/gemini',
+  }
+  const slowHandler = createHandler({
+    env,
+    pingIntervalMs: 20,
+    firstTokenTimeoutMs: 75,
+    fetchCatalog: async () => ({
+      providers: { gemini: { models: { 'gemini-3.8-flash': {} } } },
+    }),
+    verifyUser: async () => ({
+      id: 'user-1',
+      email: 'cliente@exemplo.com',
+      email_confirmed_at: '2026-12-01T00:00:00Z',
+    }),
+    consumeQuota: async () => ({ allowed: true, used: 1, limit: 12, remaining: 11 }),
+    streamModel: async ({ signal }) =>
+      new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(''), 500)
+        signal.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer)
+            resolve('')
+          },
+          { once: true }
+        )
+      }),
+  })
+
+  const res = await slowHandler(
+    new Request('https://paradisecom.netlify.app/api/ai-site-builder', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://paradisecom.netlify.app',
+        Authorization: 'Bearer valid',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        mode: 'create',
+        prompt: 'Quero um site moderno para restaurante autoral contemporâneo.',
+      }),
+    })
+  )
+  assert.equal(res.status, 200)
+  const body = await res.text()
+  const events = []
+  for (const block of body.split('\n\n')) {
+    if (!block.trim()) continue
+    const ev = block.match(/^event:\s*(.+)$/m)?.[1]?.trim()
+    const dataRaw = block.match(/^data:\s*(.+)$/m)?.[1]?.trim()
+    if (ev && dataRaw) events.push({ ev, data: JSON.parse(dataRaw) })
+  }
+  assert.ok(events.some((e) => e.ev === 'ping'))
+  const errEvent = events.find((e) => e.ev === 'error')
+  assert.ok(errEvent)
+  assert.match(errEvent.data.message, /demorou demais/i)
 })
 
 test('ai-site-builder handler exige origem/auth/cota e entrega streaming SSE completo', async () => {
