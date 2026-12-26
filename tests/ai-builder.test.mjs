@@ -12,6 +12,7 @@ import {
 } from '../src/ai-builder-core.js'
 import { ThinkingLevel } from '@google/genai'
 import {
+  buildAnthropicBody,
   buildGeminiConfig,
   createHandler,
   isAllowedOrigin,
@@ -126,6 +127,21 @@ test('ai-site-builder valida origens, disponibilidade de provedores e escolha de
 
   const other = buildGeminiConfig({ model: 'gemini-custom-legacy', systemInstruction: 'sys', mode: 'create' })
   assert.equal(other.thinkingConfig, undefined)
+
+  const anthropicBody = buildAnthropicBody({
+    model: 'claude-sonnet-5-6',
+    systemInstruction: 'sys',
+    userMessage: 'hello',
+  })
+  assert.deepEqual(anthropicBody, {
+    model: 'claude-sonnet-5-6',
+    max_tokens: 10000,
+    system: 'sys',
+    output_config: { effort: 'low' },
+    messages: [{ role: 'user', content: 'hello' }],
+  })
+  assert.equal('temperature' in anthropicBody, false)
+  assert.equal('thinking' in anthropicBody, false)
 })
 
 test('ai-site-builder faz failover automático quando provedor primário excede timeout', async () => {

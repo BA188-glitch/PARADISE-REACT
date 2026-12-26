@@ -397,13 +397,11 @@ async function defaultStreamModel({
 
   if (provider === 'anthropic') {
     const anthropic = new Anthropic()
-    const baseBody = {
+    const primaryBody = buildAnthropicBody({
       model,
-      max_tokens: 10000,
-      system: systemInstruction,
-      temperature: mode === 'refine' ? 0.45 : 0.7,
-      messages: [{ role: 'user', content: userMessage }],
-    }
+      systemInstruction,
+      userMessage,
+    })
     const requestOptions = signal ? { signal } : undefined
 
     const runAnthropicAttempt = async (body) => {
@@ -436,20 +434,34 @@ async function defaultStreamModel({
     }
 
     try {
-      return await runAnthropicAttempt({
-        ...baseBody,
-        thinking: { type: 'disabled' },
-      })
+      return await runAnthropicAttempt(primaryBody)
     } catch (err) {
       const msg = String(err?.message || '')
-      const isThinkingError =
-        (err?.status === 400 || /400/.test(msg)) && /thinking/i.test(msg)
-      if (!isThinkingError) throw err
-      return await runAnthropicAttempt(baseBody)
+      const isEffortError =
+        (err?.status === 400 || /400/.test(msg)) &&
+        /(output_config|effort)/i.test(msg)
+      if (!isEffortError) throw err
+      const fallbackBody = { ...primaryBody }
+      delete fallbackBody.output_config
+      return await runAnthropicAttempt(fallbackBody)
     }
   }
 
   throw new Error('Provedor de IA não suportado.')
+}
+
+export function buildAnthropicBody({
+  model = '',
+  systemInstruction = '',
+  userMessage = '',
+} = {}) {
+  return {
+    model,
+    max_tokens: 10000,
+    system: systemInstruction,
+    output_config: { effort: 'low' },
+    messages: [{ role: 'user', content: userMessage }],
+  }
 }
 
 export function createHandler(deps = {}) {
@@ -458,7 +470,9 @@ export function createHandler(deps = {}) {
   const streamModel = deps.streamModel || defaultStreamModel
   const fetchCatalog = deps.fetchCatalog || defaultFetchCatalog
   const pingIntervalMs = deps.pingIntervalMs ?? 4000
-  const firstTokenTimeoutMs = deps.firstTokenTimeoutMs ?? 15000
+  const primaryFirstTokenTimeoutMs = deps.firstTokenTimeoutMs ?? 20000
+  const finalFirstTokenTimeoutMs =
+    deps.finalFirstTokenTimeoutMs ?? deps.firstTokenTimeoutMs ?? 48000
 
   return async function handler(req) {
     const env = deps.env
@@ -623,12 +637,15 @@ export function createHandler(deps = {}) {
             }
             req.signal?.addEventListener?.('abort', onClientAbort, { once: true })
 
+            const attemptTimeoutMs = hasBackup
+              ? primaryFirstTokenTimeoutMs
+              : finalFirstTokenTimeoutMs
             const firstTokenTimer = setTimeout(() => {
               if (firstTokenMs === null) {
                 timedOut = true
                 attemptAbort.abort()
               }
-            }, firstTokenTimeoutMs)
+            }, attemptTimeoutMs)
 
             send('meta', {
               provider: attempt.provider,
