@@ -34,7 +34,6 @@ function readInitialDraft() {
     businessName: '',
     prompt: legacyBrief,
     style: 'auto',
-    provider: '',
   }
 }
 
@@ -99,7 +98,7 @@ export default function OnDemand() {
     providers: [],
     defaultProvider: null,
   })
-  const [provider, setProvider] = useState(initial.provider || '')
+  const [provider, setProvider] = useState('')
 
   const [businessName, setBusinessName] = useState(initial.businessName || '')
   const [descricao, setDescricao] = useState(initial.prompt || '')
@@ -342,13 +341,13 @@ export default function OnDemand() {
         sessionStorage.setItem(BRIEF_KEY, descricao)
         sessionStorage.setItem(
           DRAFT_KEY,
-          JSON.stringify({ businessName, prompt: descricao, style, provider })
+          JSON.stringify({ businessName, prompt: descricao, style })
         )
       } catch {
         // Ignore storage quota errors.
       }
     }
-  }, [businessName, descricao, style, provider, html])
+  }, [businessName, descricao, style, html])
 
   useEffect(() => {
     if (!streaming || !streamCodeRef.current) return
@@ -430,7 +429,7 @@ export default function OnDemand() {
       sessionStorage.setItem(BRIEF_KEY, descricao)
       sessionStorage.setItem(
         DRAFT_KEY,
-        JSON.stringify({ businessName, prompt: descricao, style, provider })
+        JSON.stringify({ businessName, prompt: descricao, style })
       )
     } catch {
       // Ignore storage errors.
@@ -1270,9 +1269,11 @@ export default function OnDemand() {
                     <div>
                       <strong>A IA está escrevendo seu site em tempo real</strong>
                       <small>
-                        {streamMeta?.provider
-                          ? `Motor: ${PROVIDER_LABELS[streamMeta.provider] || streamMeta.provider}`
-                          : 'Preparando geração…'}
+                        {streamMeta?.fallback && streamMeta?.provider
+                          ? `Alternando automaticamente para ${PROVIDER_LABELS[streamMeta.provider] || streamMeta.provider}…`
+                          : streamMeta?.provider
+                            ? `Motor: ${PROVIDER_LABELS[streamMeta.provider] || streamMeta.provider}`
+                            : 'Preparando geração…'}
                       </small>
                     </div>
                   </div>

@@ -17,12 +17,12 @@ const HOUR_MS = 60 * 60 * 1000
 const CATALOG_TTL_MS = 10 * 60 * 1000
 
 const GEMINI_PREFERENCE = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
   'gemini-3.8-flash',
   'gemini-3.7-flash',
   'gemini-flash-latest',
-  'gemini-3.5-flash',
-  'gemini-3-flash-preview',
-  'gemini-4-hydrogen',
   'gemini-2.5-flash',
 ]
 
@@ -111,11 +111,11 @@ export function resolveProviderAvailability(env) {
   const hasAnthropicGateway = Boolean(getEnv('ANTHROPIC_BASE_URL', env))
 
   const providers = []
-  if (hasGeminiKey || hasGeminiGateway) providers.push('gemini')
   if (hasAnthropicKey || hasAnthropicGateway) providers.push('anthropic')
+  if (hasGeminiKey || hasGeminiGateway) providers.push('gemini')
 
-  const defaultProvider = providers.includes('gemini')
-    ? 'gemini'
+  const defaultProvider = providers.includes('anthropic')
+    ? 'anthropic'
     : providers[0] || null
 
   return {
@@ -326,6 +326,7 @@ export function buildGeminiConfig({
   model = '',
   systemInstruction = '',
   mode = 'create',
+  abortSignal,
 } = {}) {
   const config = {
     systemInstruction,
@@ -333,9 +334,12 @@ export function buildGeminiConfig({
     maxOutputTokens: 10000,
   }
   if (/^gemini-(?:[34]\b|[34]\.|flash-latest|flash-lite-latest)/i.test(model)) {
-    config.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL }
+    config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW }
   } else if (/^gemini-2\.5/i.test(model)) {
     config.thinkingConfig = { thinkingBudget: 0 }
+  }
+  if (abortSignal) {
+    config.abortSignal = abortSignal
   }
   return config
 }
@@ -351,7 +355,12 @@ async function defaultStreamModel({
 }) {
   if (provider === 'gemini') {
     const ai = new GoogleGenAI({})
-    const config = buildGeminiConfig({ model, systemInstruction, mode })
+    const config = buildGeminiConfig({
+      model,
+      systemInstruction,
+      mode,
+      abortSignal: signal,
+    })
     let responseStream
     try {
       responseStream = await ai.models.generateContentStream({
@@ -388,38 +397,56 @@ async function defaultStreamModel({
 
   if (provider === 'anthropic') {
     const anthropic = new Anthropic()
-    const stream = anthropic.messages.stream({
+    const baseBody = {
       model,
       max_tokens: 10000,
       system: systemInstruction,
       temperature: mode === 'refine' ? 0.45 : 0.7,
       messages: [{ role: 'user', content: userMessage }],
-    })
-    let full = ''
-    const abortHandler = () => {
-      try {
-        stream.abort()
-      } catch {
-        // Ignore abort errors after stream closes.
-      }
     }
-    signal?.addEventListener?.('abort', abortHandler, { once: true })
-    try {
-      for await (const event of stream) {
-        if (signal?.aborted) break
-        if (
-          event?.type === 'content_block_delta' &&
-          event?.delta?.type === 'text_delta' &&
-          typeof event.delta.text === 'string'
-        ) {
-          full += event.delta.text
-          onChunk(event.delta.text)
+    const requestOptions = signal ? { signal } : undefined
+
+    const runAnthropicAttempt = async (body) => {
+      const stream = anthropic.messages.stream(body, requestOptions)
+      let full = ''
+      const abortHandler = () => {
+        try {
+          stream.abort()
+        } catch {
+          // Ignore abort errors after stream closes.
         }
       }
-    } finally {
-      signal?.removeEventListener?.('abort', abortHandler)
+      signal?.addEventListener?.('abort', abortHandler, { once: true })
+      try {
+        for await (const event of stream) {
+          if (signal?.aborted) break
+          if (
+            event?.type === 'content_block_delta' &&
+            event?.delta?.type === 'text_delta' &&
+            typeof event.delta.text === 'string'
+          ) {
+            full += event.delta.text
+            onChunk(event.delta.text)
+          }
+        }
+      } finally {
+        signal?.removeEventListener?.('abort', abortHandler)
+      }
+      return full
     }
-    return full
+
+    try {
+      return await runAnthropicAttempt({
+        ...baseBody,
+        thinking: { type: 'disabled' },
+      })
+    } catch (err) {
+      const msg = String(err?.message || '')
+      const isThinkingError =
+        (err?.status === 400 || /400/.test(msg)) && /thinking/i.test(msg)
+      if (!isThinkingError) throw err
+      return await runAnthropicAttempt(baseBody)
+    }
   }
 
   throw new Error('Provedor de IA não suportado.')
@@ -431,7 +458,7 @@ export function createHandler(deps = {}) {
   const streamModel = deps.streamModel || defaultStreamModel
   const fetchCatalog = deps.fetchCatalog || defaultFetchCatalog
   const pingIntervalMs = deps.pingIntervalMs ?? 4000
-  const firstTokenTimeoutMs = deps.firstTokenTimeoutMs ?? 22000
+  const firstTokenTimeoutMs = deps.firstTokenTimeoutMs ?? 15000
 
   return async function handler(req) {
     const env = deps.env
@@ -521,6 +548,17 @@ export function createHandler(deps = {}) {
 
     const catalog = availability.gateway ? await fetchCatalog() : null
     const model = pickBestModel(provider, catalog, env)
+    const hasModelOverride = Boolean(getEnv('AI_BUILDER_MODEL', env))
+    const backupProvider = !hasModelOverride
+      ? availability.providers.find((p) => p !== provider) || null
+      : null
+    const attempts = [{ provider, model }]
+    if (backupProvider) {
+      const backupModel = pickBestModel(backupProvider, catalog, env)
+      if (backupModel) {
+        attempts.push({ provider: backupProvider, model: backupModel })
+      }
+    }
 
     let quota
     try {
@@ -564,129 +602,165 @@ export function createHandler(deps = {}) {
         }
 
         const startedAt = Date.now()
-        let firstTokenMs = null
-        let timedOut = false
-        const generationAbort = new AbortController()
-        const onClientAbort = () => generationAbort.abort()
-        if (req.signal?.aborted) {
-          generationAbort.abort()
-        } else {
-          req.signal?.addEventListener?.('abort', onClientAbort, { once: true })
-        }
-
         const pingTimer = setInterval(() => {
           send('ping', { elapsedMs: Date.now() - startedAt })
         }, pingIntervalMs)
 
-        const firstTokenTimer = setTimeout(() => {
-          if (firstTokenMs === null) {
-            timedOut = true
-            generationAbort.abort()
-          }
-        }, firstTokenTimeoutMs)
-
-        send('meta', {
-          provider,
-          model,
-          mode,
-          quota: {
-            used: quota.used,
-            limit: quota.limit,
-            remaining: quota.remaining,
-          },
-        })
-
         try {
-          let rawOutput = ''
-          const returned = await streamModel({
-            provider,
-            model,
-            mode,
-            systemInstruction,
-            userMessage,
-            signal: generationAbort.signal,
-            onChunk(delta) {
-              if (!delta) return
+          for (let i = 0; i < attempts.length; i++) {
+            const attempt = attempts[i]
+            const hasBackup = i + 1 < attempts.length
+            const attemptStartedAt = Date.now()
+            let firstTokenMs = null
+            let timedOut = false
+            let emittedChunks = 0
+            let rawOutput = ''
+
+            const attemptAbort = new AbortController()
+            const onClientAbort = () => attemptAbort.abort()
+            if (req.signal?.aborted) {
+              return
+            }
+            req.signal?.addEventListener?.('abort', onClientAbort, { once: true })
+
+            const firstTokenTimer = setTimeout(() => {
               if (firstTokenMs === null) {
-                firstTokenMs = Date.now() - startedAt
-                clearTimeout(firstTokenTimer)
+                timedOut = true
+                attemptAbort.abort()
               }
-              rawOutput += delta
-              send('chunk', { text: delta })
-            },
-          })
-          if (typeof returned === 'string' && returned.length > rawOutput.length) {
-            rawOutput = returned
-          }
+            }, firstTokenTimeoutMs)
 
-          if (timedOut) {
-            send('error', {
-              message:
-                'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
+            send('meta', {
+              provider: attempt.provider,
+              model: attempt.model,
+              mode,
+              ...(i > 0 ? { fallback: true } : {}),
+              quota: {
+                used: quota.used,
+                limit: quota.limit,
+                remaining: quota.remaining,
+              },
             })
-            return
-          }
 
-          if (req.signal?.aborted) {
-            return
-          }
+            try {
+              const returned = await streamModel({
+                provider: attempt.provider,
+                model: attempt.model,
+                mode,
+                systemInstruction,
+                userMessage,
+                signal: attemptAbort.signal,
+                onChunk(delta) {
+                  if (!delta) return
+                  if (firstTokenMs === null) {
+                    firstTokenMs = Date.now() - attemptStartedAt
+                    clearTimeout(firstTokenTimer)
+                  }
+                  emittedChunks += 1
+                  rawOutput += delta
+                  send('chunk', { text: delta })
+                },
+              })
+              if (
+                typeof returned === 'string' &&
+                returned.length > rawOutput.length
+              ) {
+                rawOutput = returned
+              }
 
-          const html = extractHtmlDocument(rawOutput)
-          if (!html) {
-            send('error', {
-              message:
-                'A IA não retornou um documento HTML completo. Tente descrever o site com um pouco mais de detalhes.',
-            })
-            return
-          }
+              if (req.signal?.aborted) {
+                return
+              }
 
-          const title = extractHtmlTitle(
-            html,
-            businessName || 'Site On-Demand'
-          )
-          console.info('ai-site-builder done:', provider, model, {
-            firstTokenMs,
-            totalMs: Date.now() - startedAt,
-            chars: html.length,
-          })
-          send('done', {
-            html,
-            title,
-            provider,
-            model,
-            chars: html.length,
-            quota: {
-              used: quota.used,
-              limit: quota.limit,
-              remaining: quota.remaining,
-            },
-          })
-        } catch (err) {
-          if (timedOut) {
-            send('error', {
-              message:
-                'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
-            })
-            return
+              if (timedOut) {
+                if (hasBackup && emittedChunks === 0) {
+                  console.warn(
+                    'ai-site-builder fallback:',
+                    attempt.provider,
+                    '->',
+                    attempts[i + 1].provider
+                  )
+                  continue
+                }
+                send('error', {
+                  message:
+                    'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
+                })
+                return
+              }
+
+              const html = extractHtmlDocument(rawOutput)
+              if (!html) {
+                send('error', {
+                  message:
+                    'A IA não retornou um documento HTML completo. Tente descrever o site com um pouco mais de detalhes.',
+                })
+                return
+              }
+
+              const title = extractHtmlTitle(
+                html,
+                businessName || 'Site On-Demand'
+              )
+              console.info('ai-site-builder done:', attempt.provider, attempt.model, {
+                firstTokenMs,
+                totalMs: Date.now() - attemptStartedAt,
+                chars: html.length,
+                fallback: i > 0,
+              })
+              send('done', {
+                html,
+                title,
+                provider: attempt.provider,
+                model: attempt.model,
+                chars: html.length,
+                quota: {
+                  used: quota.used,
+                  limit: quota.limit,
+                  remaining: quota.remaining,
+                },
+              })
+              return
+            } catch (err) {
+              if (req.signal?.aborted) {
+                return
+              }
+              if (hasBackup && emittedChunks === 0) {
+                console.warn(
+                  'ai-site-builder fallback:',
+                  attempt.provider,
+                  '->',
+                  attempts[i + 1].provider,
+                  err?.status || err?.name || 'Error'
+                )
+                continue
+              }
+              if (timedOut) {
+                send('error', {
+                  message:
+                    'O motor de IA demorou demais para iniciar a resposta. Tente novamente ou troque o motor de IA (Gemini / Claude).',
+                })
+                return
+              }
+              console.error(
+                'ai-site-builder error:',
+                attempt.provider,
+                attempt.model,
+                err?.status || err?.name || 'Error',
+                err?.message || ''
+              )
+              send('error', {
+                message:
+                  'Ocorreu uma falha ao gerar seu site com a IA. Tente novamente em instantes ou troque o motor de IA.',
+              })
+              return
+            } finally {
+              clearTimeout(firstTokenTimer)
+              req.signal?.removeEventListener?.('abort', onClientAbort)
+            }
           }
-          if (req.signal?.aborted) {
-            return
-          }
-          console.error(
-            'ai-site-builder error:',
-            provider,
-            model,
-            err?.status || err?.name || 'Error',
-            err?.message || ''
-          )
-          send('error', {
-            message:
-              'Ocorreu uma falha ao gerar seu site com a IA. Tente novamente em instantes ou troque o motor de IA.',
-          })
         } finally {
           clearInterval(pingTimer)
-          clearTimeout(firstTokenTimer)
-          req.signal?.removeEventListener?.('abort', onClientAbort)
           try {
             controller.close()
           } catch {
